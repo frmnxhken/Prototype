@@ -1,0 +1,172 @@
+<html>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+canvas.width = innerWidth;
+canvas.height = innerHeight;
+
+// ======================
+//   PERLIN 1D MANUAL
+// ======================
+const perm = [];
+for (let i = 0; i < 256; i++) perm[i] = i;
+for (let i = 0; i < 256; i++) {
+    let j = (Math.random()*256)|0;
+    [perm[i], perm[j]] = [perm[j], perm[i]];
+}
+perm.push(...perm);
+console.log(perm)
+
+function grad1(hash, x) {
+    return (hash & 1) === 0 ? x : -x;
+}
+function fade(t) {
+    return t*t*t*(t*(t*6 - 15) + 10);
+}
+function lerp(a, b, t) {
+    return a + (b - a) * t;
+}
+function perlin1D(x) {
+    let xi = Math.floor(x) & 255;
+    let xf = x - Math.floor(x);
+
+    let g1 = grad1(perm[xi], xf);
+    let g2 = grad1(perm[xi+1], xf-1);
+
+    let u = fade(xf);
+
+    return lerp(g1, g2, u);
+}
+
+// ======================
+//   CATMULL-ROM SPLINE
+// ======================
+function catmullRom(p0, p1, p2, p3, t) {
+    const t2 = t*t;
+    const t3 = t2*t;
+    return 0.5 * (
+        (2*p1) +
+        (-p0 + p2)*t +
+        (2*p0 - 5*p1 + 4*p2 - p3)*t2 +
+        (-p0 + 3*p1 - 3*p2 + p3)*t3
+    );
+}
+
+// ======================
+//   TERRAIN PARAMETERS
+// ======================
+const KEYPOINT_SPACING = 50;
+const SUBDIV = 50; // semakin besar semakin smooth
+const FREQ = 0.005;
+const AMP  = 300;
+const GLOBAL_SLOPE = 0.01;
+
+// ======================
+//   CHUNK SYSTEM
+// ======================
+const CHUNK_WIDTH = 800;
+let chunks = new Map();
+
+function generateChunk(chunkIndex){
+    if (chunks.has(chunkIndex)) return chunks.get(chunkIndex);
+
+    const startX = chunkIndex * CHUNK_WIDTH;
+    const endX = startX + CHUNK_WIDTH;
+
+    // 1. Generate keypoints
+    const keypoints = [];
+    for(let x = startX; x <= endX; x += KEYPOINT_SPACING){
+        const y = canvas.height*0.6 
+                  - x * GLOBAL_SLOPE
+                  + perlin1D(x * FREQ) * AMP;
+        keypoints.push({x, y});
+    }
+
+    // 2. Interpolate spline
+    const points = [];
+    for(let i = 0; i < keypoints.length - 1; i++){
+        let p0 = keypoints[Math.max(i-1, 0)];
+        let p1 = keypoints[i];
+        let p2 = keypoints[i+1];
+        let p3 = keypoints[Math.min(i+2, keypoints.length-1)];
+
+        for(let t = 0; t < 1; t += 1/SUBDIV){
+            const x = p1.x + (p2.x - p1.x)*t;
+            const y = catmullRom(p0.y, p1.y, p2.y, p3.y, t);
+            points.push({x, y});
+        }
+    }
+
+    chunks.set(chunkIndex, points);
+    return points;
+}
+
+// ======================
+//   PLAYER
+// ======================
+let player = { x: 200, y: 50, vy:0, onGround:false };
+
+// ======================
+//   MAIN LOOP
+// ======================
+function loop(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // camera follow
+    const camX = player.x - 200;
+
+    // determine visible chunks
+    const leftChunk = Math.floor(camX / CHUNK_WIDTH);
+    const rightChunk = leftChunk + 2;
+
+    let terrain = [];
+    for(let c = leftChunk; c <= rightChunk; c++){
+        terrain.push(...generateChunk(c));
+    }
+
+    // draw terrain
+    ctx.beginPath();
+    for(let i = 0; i < terrain.length; i++){
+        let px = terrain[i].x - camX;
+        let py = terrain[i].y;
+        if(i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = "#444";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // gravity
+    player.vy += 0.5;
+    player.y += player.vy;
+
+    // collision: find closest point
+    for(let i=0;i<terrain.length-1;i++){
+        const a = terrain[i], b = terrain[i+1];
+        if(player.x >= a.x && player.x <= b.x){
+            // linear interpolation terrain height
+            let t = (player.x - a.x) / (b.x - a.x);
+            let groundY = a.y + (b.y - a.y)*t;
+
+            if(player.y > groundY){
+                player.y = groundY;
+                player.vy = 0;
+                player.onGround = true;
+            }
+        }
+    }
+
+    // auto-run
+    player.x += 2;
+
+    // draw player
+    ctx.fillStyle = "red";
+    ctx.fillRect(player.x - camX - 10, player.y - 20, 20, 20);
+
+    requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</html>
