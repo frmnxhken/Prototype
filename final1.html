@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>Alto Style - Perlin Noise Edition</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; }
+        canvas { display: block; }
+        #ui {
+            position: absolute; top: 20px; left: 20px;
+            color: white; font-family: 'Segoe UI', sans-serif; pointer-events: none;
+            text-shadow: 1px 1px 2px black;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    
+</div>
+<canvas id="gameCanvas"></canvas>
+
+<script>
+/**
+ * IMPLEMENTASI SEDERHANA 1D NOISE
+ * Ini menggantikan Math.random() untuk hasil yang smooth.
+ */
+const Noise = {
+    p: new Uint8Array(512),
+    permutation: [151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,65,25,63,161,1,216,80,73,209,76,132,187,208,89,18,169,200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64,52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213,119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,129,22,39,253,19,98,108,110,79,113,224,232,178,185,112,104,218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180],
+    init: function() {
+        for (let i=0; i < 256 ; i++) this.p[256+i] = this.p[i] = this.permutation[i];
+    },
+    fade: function(t) { return t * t * t * (t * (t * 6 - 15) + 10); },
+    lerp: function(t, a, b) { return a + t * (b - a); },
+    grad: function(hash, x) {
+        const h = hash & 15;
+        const grad = 1 + (h & 7); 
+        return (h&8) ? -grad : grad; // Simplified 1D gradients
+    },
+    val: function(x) {
+        const X = Math.floor(x) & 255;
+        x -= Math.floor(x);
+        const u = this.fade(x);
+        return this.lerp(u, this.grad(this.p[X], x), this.grad(this.p[X+1], x-1));
+    }
+};
+Noise.init();
+
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let width, height;
+
+const config = {
+    gravity: 0.6,
+    jumpForce: -14,
+    speed: 8,
+    segmentWidth: 500,   // Jarak antar titik X (lebih rapat = lebih detail)
+    noiseScale: 0.005,  // Seberapa "lebar" bukitnya (Zoom level noise)
+    noiseAmp: 50,      // Tinggi rendahnya bukit
+    downhillSlope: 0.8, // Bias turunan konstan (makin besar makin curam)
+    cameraSmooth: 0.1
+};
+
+let terrainPoints = [];
+let terrainOffsetX = 0; // Seberapa jauh kita sudah berjalan (untuk input ke Noise)
+let cameraY = 0;
+let player = { x: 150, y: 0, dy: 0, width: 20, height: 20, angle: 0, onGround: false };
+
+function resize() {
+    width = canvas.width = window.innerWidth;
+    height = canvas.height = window.innerHeight;
+    initTerrain();
+}
+window.addEventListener('resize', resize);
+
+function initTerrain() {
+    terrainPoints = [];
+    terrainOffsetX = 0;
+    player.y = height/4;
+    cameraY = 0;
+    player.dy = 0;
+
+    // Generate terrain awal sepenuh layar + buffer
+    let count = Math.ceil(width / config.segmentWidth) + 5;
+    for (let i = 0; i < count; i++) {
+        addTerrainPoint();
+    }
+}
+
+// --- FUNGSI GENERATE BARU DENGAN NOISE ---
+function getTerrainHeight(worldX) {
+    // 1. Ambil nilai Noise (-1 s/d 1)
+    let noiseVal = Noise.val(worldX * config.noiseScale);
+    
+    // 2. Tambahkan Bias Downhill
+    // Semakin besar worldX, semakin besar nilai Y (semakin turun ke bawah)
+    let slopeOffset = worldX * config.downhillSlope;
+    
+    // 3. Gabungkan
+    // Base height + Noise variation + Slope Bias
+    return (height/3) + (noiseVal * config.noiseAmp) + slopeOffset;
+}
+
+function addTerrainPoint() {
+    // worldX adalah koordinat absolut di dunia game
+    let worldX = terrainOffsetX;
+    let y = getTerrainHeight(worldX);
+    
+    // Simpan titik relatif terhadap layar saat ini, tapi kita butuh worldX 
+    // untuk menggeser nanti. Kita simpan {x, y} lokal tapi y dihitung global.
+    // Agar simpel: terrainPoints menyimpan koordinat layar.
+    
+    // Untuk sistem endless scroll: 
+    // Kita tambahkan titik baru di sebelah kanan titik terakhir
+    let lastX = terrainPoints.length > 0 ? terrainPoints[terrainPoints.length-1].x : 0;
+    let newX = terrainPoints.length > 0 ? lastX + config.segmentWidth : 0;
+
+    terrainPoints.push({ x: newX, y: y, worldX: terrainOffsetX });
+    
+    terrainOffsetX += config.segmentWidth;
+}
+
+function updateTerrain() {
+    // Geser semua titik ke kiri
+    for (let p of terrainPoints) {
+        p.x -= config.speed;
+    }
+
+    // Hapus titik kiri, tambah titik kanan
+    if (terrainPoints[0].x < -config.segmentWidth * 2) {
+        terrainPoints.shift();
+        
+        // Ambil titik terakhir untuk referensi X layar
+        let lastP = terrainPoints[terrainPoints.length-1];
+        
+        // Hitung Y baru berdasarkan WorldX yang terus bertambah
+        // WorldX dari titik terakhir + segment
+        let nextWorldX = lastP.worldX + config.segmentWidth;
+        let newY = getTerrainHeight(nextWorldX);
+        
+        terrainPoints.push({
+            x: lastP.x + config.segmentWidth,
+            y: newY,
+            worldX: nextWorldX
+        });
+    }
+}
+
+function updatePlayer() {
+    player.dy += config.gravity;
+    player.y += player.dy;
+
+    // Collision Detection
+    let pCenter = player.x + player.width/2;
+    // Cari 2 titik di sekitar player
+    let p1, p2;
+    for(let i=0; i<terrainPoints.length-1; i++){
+        if(pCenter >= terrainPoints[i].x && pCenter < terrainPoints[i+1].x){
+            p1 = terrainPoints[i];
+            p2 = terrainPoints[i+1];
+            break;
+        }
+    }
+
+    if(p1 && p2) {
+        let t = (pCenter - p1.x) / (p2.x - p1.x);
+        let groundY = p1.y + t * (p2.y - p1.y); // Linear interpolation
+        let angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+
+        if(player.y + player.height > groundY) {
+            player.y = groundY - player.height;
+            player.dy = 0;
+            player.onGround = true;
+            // Smooth rotation align
+            player.angle += (angle - player.angle) * 0.15;
+        } else {
+            player.onGround = false;
+            // Backflip slow rotation effect
+            player.angle -= 0.05; 
+        }
+    }
+
+    // Camera Logic: Follow Player Y
+    // Target: Player ingin di posisi 40% dari atas layar
+    let targetY = player.y - height * 0.4;
+    cameraY += (targetY - cameraY) * config.cameraSmooth;
+}
+
+function draw() {
+    // Dynamic Sky Gradient based on altitude (optional polish)
+    let gradient = ctx.createLinearGradient(0, 0, 0, height);
+    gradient.addColorStop(0, "#89f7fe");
+    gradient.addColorStop(1, "#66a6ff");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.save();
+    ctx.translate(0, -cameraY); // Camera Shift
+
+    // Draw Terrain
+    ctx.beginPath();
+    ctx.moveTo(terrainPoints[0].x, terrainPoints[0].y);
+    
+    // Gunakan Quadratic Curve untuk menghaluskan garis antar titik
+    for (let i = 0; i < terrainPoints.length - 1; i++) {
+        let p0 = terrainPoints[i];
+        let p1 = terrainPoints[i+1];
+        let midX = (p0.x + p1.x) / 2;
+        let midY = (p0.y + p1.y) / 2;
+        if (i===0) ctx.lineTo(midX, midY);
+        else ctx.quadraticCurveTo(p0.x, p0.y, midX, midY);
+    }
+    
+    // Closing Shape
+    ctx.lineTo(terrainPoints[terrainPoints.length-1].x, cameraY + height + 1000);
+    ctx.lineTo(terrainPoints[0].x, cameraY + height + 1000);
+    ctx.closePath();
+
+    ctx.fillStyle = '#4a2c2a'; // Warna tanah
+    ctx.fill();
+    
+    // Outline Salju (Layer 2 untuk ketebalan)
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+
+    // Draw Player
+    ctx.save();
+    ctx.translate(player.x + player.width/2, player.y + player.height/2);
+    ctx.rotate(player.angle);
+    
+    // Scarf
+    ctx.fillStyle = '#ff4757';
+    ctx.fillRect(-25, -5, 20, 5);
+
+    // Character
+    ctx.fillStyle = '#2f3542';
+    ctx.fillRect(-10, -10, 20, 20);
+    
+    // Board
+    ctx.fillStyle = '#7bed9f';
+    ctx.fillRect(-15, 10, 30, 5);
+    
+    ctx.restore();
+    ctx.restore();
+}
+
+// Input
+function jump() {
+    if(player.onGround) {
+        player.dy = config.jumpForce;
+        player.onGround = false;
+    }
+}
+window.addEventListener('keydown', (e) => { if(e.code==='Space') jump() });
+window.addEventListener('mousedown', jump);
+window.addEventListener('touchstart', (e)=>{e.preventDefault(); jump()}, {passive:false});
+
+// Loop
+resize();
+function loop() {
+    updateTerrain();
+    updatePlayer();
+    draw();
+    requestAnimationFrame(loop);
+}
+loop();
+
+</script>
+</body>
+</html>
